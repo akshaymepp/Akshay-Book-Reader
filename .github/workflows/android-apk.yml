@@ -1,0 +1,147 @@
+name: Akshay Book Reader - ZIP to APK
+
+on:
+  push:
+    paths:
+      - '*.zip'
+  workflow_dispatch:
+    inputs:
+      archive_path:
+        description: 'ZIP file path in repository root'
+        required: true
+        default: 'Akshay-Book-Reader-source.zip'
+        type: string
+      java_version:
+        description: 'Java version'
+        required: true
+        default: '17'
+        type: choice
+        options: ['17', '21']
+      gradle_version:
+        description: 'Gradle version'
+        required: true
+        default: '8.9'
+        type: string
+      build_task:
+        description: 'Gradle build task'
+        required: true
+        default: 'assembleDebug'
+        type: string
+      artifact_name:
+        description: 'Name of uploaded APK artifact'
+        required: true
+        default: 'Akshay-Book-Reader-APK'
+        type: string
+      retention_days:
+        description: 'Artifact retention in days (1-90)'
+        required: true
+        default: '30'
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: akshay-book-reader-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    # The extraction commit must not start a second build.
+    if: >-
+      github.event_name != 'push' ||
+      !contains(github.event.head_commit.message, '[skip ci]')
+    runs-on: ubuntu-latest
+    env:
+      ARCHIVE_PATH: ${{ github.event_name == 'workflow_dispatch' && inputs.archive_path || 'Akshay-Book-Reader-source.zip' }}
+      JAVA_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.java_version || '17' }}
+      GRADLE_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.gradle_version || '8.9' }}
+      BUILD_TASK: ${{ github.event_name == 'workflow_dispatch' && inputs.build_task || 'assembleDebug' }}
+      ARTIFACT_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.artifact_name || 'Akshay-Book-Reader-APK' }}
+      RETENTION_DAYS: ${{ github.event_name == 'workflow_dispatch' && inputs.retention_days || '30' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate parameters and archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$ARCHIVE_PATH" != /* && "$ARCHIVE_PATH" != *'..'* ]] || { echo 'Invalid archive path'; exit 1; }
+          [[ -f "$ARCHIVE_PATH" ]] || { echo "ZIP not found: $ARCHIVE_PATH"; exit 1; }
+          [[ "$RETENTION_DAYS" =~ ^[0-9]+$ ]] || { echo 'Retention must be a number'; exit 1; }
+          (( RETENTION_DAYS >= 1 && RETENTION_DAYS <= 90 )) || { echo 'Retention must be between 1 and 90'; exit 1; }
+
+      - name: Extract project ZIP safely
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$ARCHIVE_PATH" "$RUNNER_TEMP/extracted-project" <<'PY'
+          import pathlib, sys, zipfile
+          archive = pathlib.Path(sys.argv[1])
+          destination = pathlib.Path(sys.argv[2]).resolve()
+          destination.mkdir(parents=True, exist_ok=True)
+          with zipfile.ZipFile(archive) as zf:
+              for item in zf.infolist():
+                  target = (destination / item.filename).resolve()
+                  if target != destination and destination not in target.parents:
+                      raise SystemExit(f"Unsafe ZIP entry: {item.filename}")
+              zf.extractall(destination)
+          entries = [p for p in destination.iterdir() if p.name != '__MACOSX']
+          if len(entries) == 1 and entries[0].is_dir():
+              source = entries[0]
+          else:
+              source = destination
+          repo = pathlib.Path.cwd()
+          for item in source.iterdir():
+              if item.name in {'.git', '.github'}:
+                  continue
+              target = repo / item.name
+              if item.is_dir():
+                  import shutil
+                  shutil.copytree(item, target, dirs_exist_ok=True)
+              else:
+                  import shutil
+                  shutil.copy2(item, target)
+          PY
+
+      - name: Remove uploaded ZIP and commit extracted source
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -f -- "$ARCHIVE_PATH"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m '[skip ci] Extract Android project and remove uploaded ZIP'
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          else
+            echo 'No repository changes to commit.'
+          fi
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+
+      - name: Build Android APK
+        shell: bash
+        run: gradle "$BUILD_TASK" --no-daemon
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          path: app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
+          retention-days: ${{ env.RETENTION_DAYS }}
