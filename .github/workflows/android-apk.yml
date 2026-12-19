@@ -5,8 +5,8 @@ on:
   workflow_dispatch:
     inputs:
       archive_path:
-        description: "ZIP file path in repository root"
-        required: true
+        description: "Optional ZIP file in repository root"
+        required: false
         default: "Akshay-Book-Reader-source.zip"
         type: string
 
@@ -32,13 +32,13 @@ on:
         type: string
 
       artifact_name:
-        description: "Name of uploaded APK artifact"
+        description: "APK artifact name"
         required: true
         default: "Akshay-Book-Reader-APK"
         type: string
 
       retention_days:
-        description: "Artifact retention in days (1-90)"
+        description: "Artifact retention (1-90 days)"
         required: true
         default: "30"
         type: string
@@ -54,7 +54,6 @@ on:
 
 permissions:
   contents: write
-  actions: read
 
 concurrency:
   group: akshay-book-reader-build
@@ -62,48 +61,42 @@ concurrency:
 
 jobs:
   build:
-    name: Extract, Clean and Build APK
+    name: Extract and Build Android APK
     runs-on: ubuntu-latest
 
     steps:
 
-      # STEP 1: Checkout repository
+      # 1. Checkout repository
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      # STEP 2: Validate ZIP
+      # 2. Detect whether ZIP exists
+      - name: Detect source ZIP
+        id: detect
+        shell: bash
+        env:
+          ARCHIVE: ${{ inputs.archive_path || 'Akshay-Book-Reader-source.zip' }}
+        run: |
+          if [ -n "$ARCHIVE" ] && [ -f "$ARCHIVE" ]; then
+            echo "zip_exists=true" >> "$GITHUB_OUTPUT"
+            echo "archive=$ARCHIVE" >> "$GITHUB_OUTPUT"
+            echo "Source ZIP detected."
+          else
+            echo "zip_exists=false" >> "$GITHUB_OUTPUT"
+            echo "No ZIP found. Using existing Android project."
+          fi
+
+      # 3. Validate ZIP
       - name: Validate source ZIP
-        if: github.event_name == 'workflow_dispatch'
+        if: steps.detect.outputs.zip_exists == 'true'
         shell: bash
         env:
-          ARCHIVE: ${{ inputs.archive_path }}
+          ARCHIVE: ${{ steps.detect.outputs.archive }}
         run: |
-          if [ ! -f "$ARCHIVE" ]; then
-            echo "::error::ZIP file not found: $ARCHIVE"
-            exit 1
-          fi
-
-          if [[ "$ARCHIVE" != *.zip ]]; then
-            echo "::error::The source file must be a ZIP archive."
-            exit 1
-          fi
-
-          echo "ZIP file found successfully."
-
-      # STEP 3: Extract Android project
-      - name: Extract Android project
-        if: github.event_name == 'workflow_dispatch'
-        shell: bash
-        env:
-          ARCHIVE: ${{ inputs.archive_path }}
-        run: |
-          mkdir -p extracted_project
-
           python3 - "$ARCHIVE" <<'PY'
-          import sys
-          import zipfile
+          import sys, zipfile
           from pathlib import Path
 
           archive = Path(sys.argv[1]).resolve()
@@ -112,20 +105,29 @@ jobs:
           with zipfile.ZipFile(archive) as z:
               for item in z.infolist():
                   target = (destination / item.filename).resolve()
-
                   if not target.is_relative_to(destination):
-                      raise SystemExit(
-                          f"Unsafe ZIP path detected: {item.filename}"
-                      )
-
-              z.extractall(destination)
-
-          print("ZIP extracted successfully.")
+                      raise SystemExit("Unsafe ZIP path detected")
+          print("ZIP validation successful.")
           PY
 
-      # STEP 4: Find Android project root
+      # 4. Extract ZIP
+      - name: Extract Android project
+        if: steps.detect.outputs.zip_exists == 'true'
+        shell: bash
+        env:
+          ARCHIVE: ${{ steps.detect.outputs.archive }}
+        run: |
+          mkdir -p extracted_project
+
+          python3 - "$ARCHIVE" <<'PY'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              z.extractall("extracted_project")
+          PY
+
+      # 5. Find Android project root
       - name: Locate Android project
-        if: github.event_name == 'workflow_dispatch'
+        if: steps.detect.outputs.zip_exists == 'true'
         shell: bash
         run: |
           PROJECT_FILE=$(find extracted_project \
@@ -135,19 +137,16 @@ jobs:
             -print -quit)
 
           if [ -z "$PROJECT_FILE" ]; then
-            echo "::error::Android project settings.gradle not found."
+            echo "::error::Android project not found inside ZIP."
             exit 1
           fi
 
-          PROJECT_ROOT=$(dirname "$PROJECT_FILE")
+          echo "PROJECT_ROOT=$(dirname "$PROJECT_FILE")" \
+            >> "$GITHUB_ENV"
 
-          echo "PROJECT_ROOT=$PROJECT_ROOT" >> "$GITHUB_ENV"
-
-          echo "Android project located: $PROJECT_ROOT"
-
-      # STEP 5: Copy project to repository root
+      # 6. Copy extracted source to repository root
       - name: Install extracted project
-        if: github.event_name == 'workflow_dispatch'
+        if: steps.detect.outputs.zip_exists == 'true'
         shell: bash
         run: |
           rsync -a --delete \
@@ -155,24 +154,22 @@ jobs:
             --exclude='.github/' \
             "$PROJECT_ROOT/" ./
 
-          echo "Project copied to repository root."
+          echo "Android project installed."
 
-      # STEP 6: Delete uploaded ZIP and temporary files
-      - name: Clean repository
-        if: github.event_name == 'workflow_dispatch'
+      # 7. Delete ZIP and temporary folder
+      - name: Delete uploaded ZIP
+        if: steps.detect.outputs.zip_exists == 'true'
         shell: bash
         env:
-          ARCHIVE: ${{ inputs.archive_path }}
+          ARCHIVE: ${{ steps.detect.outputs.archive }}
         run: |
           rm -f -- "$ARCHIVE"
           rm -rf extracted_project
+          echo "ZIP and temporary files deleted."
 
-          echo "Original ZIP deleted."
-          echo "Temporary extraction folder deleted."
-
-      # STEP 7: Commit extracted source
-      - name: Commit extracted Android source
-        if: github.event_name == 'workflow_dispatch'
+      # 8. Commit extracted project
+      - name: Commit extracted source
+        if: steps.detect.outputs.zip_exists == 'true'
         shell: bash
         run: |
           git config user.name "github-actions[bot]"
@@ -181,121 +178,103 @@ jobs:
 
           git add -A
 
-          if git diff --cached --quiet; then
-            echo "No repository changes to commit."
-          else
-            git commit -m "Extract Android source and remove uploaded ZIP"
+          if ! git diff --cached --quiet; then
+            git commit -m "Extract Android source and remove ZIP"
             git push origin "HEAD:${GITHUB_REF_NAME}"
+          else
+            echo "No changes to commit."
           fi
 
-      # STEP 8: Setup Java
+      # 9. Validate existing or extracted project
+      - name: Validate Android project
+        shell: bash
+        run: |
+          if [ ! -f settings.gradle ] && \
+             [ ! -f settings.gradle.kts ]; then
+            echo "::error::Android project settings file missing."
+            exit 1
+          fi
+
+          if [ ! -f app/build.gradle ] && \
+             [ ! -f app/build.gradle.kts ]; then
+            echo "::error::App Gradle file missing."
+            exit 1
+          fi
+
+          echo "Android project ready for build."
+
+      # 10. Setup Java
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: ${{ inputs.java_version || '17' }}
 
-      # STEP 9: Setup Gradle and dependency caching
-      - name: Setup Gradle
+      # 11. Setup Gradle cache
+      - name: Setup Gradle caching
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: ${{ inputs.gradle_version || '8.9' }}
-          cache-read-only: false
           retry-limit: 3
 
-      # STEP 10: Validate project files
-      - name: Validate Android project
-        shell: bash
-        run: |
-          if [ ! -f "settings.gradle" ] && \
-             [ ! -f "settings.gradle.kts" ]; then
-            echo "::error::Android settings file is missing."
-            exit 1
-          fi
-
-          if [ ! -f "app/build.gradle" ] && \
-             [ ! -f "app/build.gradle.kts" ]; then
-            echo "::error::App Gradle configuration is missing."
-            exit 1
-          fi
-
-          echo "Android project validation successful."
-
-      # STEP 11: Build APK with automatic retries
+      # 12. Build APK with retries
       - name: Build Android APK
         shell: bash
         env:
           BUILD_TASK: ${{ inputs.build_task || 'assembleDebug' }}
         run: |
           for attempt in 1 2 3 4 5; do
-
-            echo "================================"
-            echo "BUILD ATTEMPT $attempt OF 5"
-            echo "================================"
+            echo "Build attempt $attempt of 5"
 
             if gradle "$BUILD_TASK" \
               --no-daemon \
               --stacktrace; then
-
-              echo "APK build successful!"
+              echo "APK build successful."
               exit 0
             fi
 
             if [ "$attempt" -eq 5 ]; then
-              echo "::error::Build failed after 5 attempts."
+              echo "::error::APK build failed."
               exit 1
             fi
 
-            WAIT_TIME=$((attempt * 30))
-
-            echo "Build failed."
-            echo "Retrying in $WAIT_TIME seconds..."
-
-            sleep "$WAIT_TIME"
+            WAIT=$((attempt * 30))
+            echo "Retrying in $WAIT seconds..."
+            sleep "$WAIT"
           done
 
-      # STEP 12: Locate APK
+      # 13. Locate APK
       - name: Locate generated APK
+        id: apk
         shell: bash
         run: |
-          APK_PATH=$(find app/build/outputs/apk \
-            -type f -name "*.apk" \
-            -print -quit)
+          APK=$(find app/build/outputs/apk \
+            -type f -name "*.apk" -print -quit)
 
-          if [ -z "$APK_PATH" ]; then
-            echo "::error::No APK was generated."
+          if [ -z "$APK" ]; then
+            echo "::error::APK not generated."
             exit 1
           fi
 
-          echo "APK_PATH=$APK_PATH" >> "$GITHUB_ENV"
+          echo "path=$APK" >> "$GITHUB_OUTPUT"
+          echo "Generated: $APK"
 
-          echo "APK generated: $APK_PATH"
-
-      # STEP 13: Upload APK artifact
-      - name: Upload APK
+      # 14. Upload APK
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.artifact_name || 'Akshay-Book-Reader-APK' }}
-          path: ${{ env.APK_PATH }}
+          path: ${{ steps.apk.outputs.path }}
           if-no-files-found: error
           retention-days: ${{ fromJSON(inputs.retention_days || '30') }}
 
-      # STEP 14: Build summary
+      # 15. Build summary
       - name: Build summary
         if: success()
-        shell: bash
         run: |
-          echo "## Akshay Book Reader Build Successful" \
+          echo "## Akshay Book Reader APK Build" \
             >> "$GITHUB_STEP_SUMMARY"
-
-          echo "- APK: $APK_PATH" \
+          echo "Build completed successfully." \
             >> "$GITHUB_STEP_SUMMARY"
-
-          echo "- Build: Successful" \
-            >> "$GITHUB_STEP_SUMMARY"
-
-          echo "- Java: ${{ inputs.java_version || '17' }}" \
-            >> "$GITHUB_STEP_SUMMARY"
-
-          echo "- APK artifact uploaded successfully" \
+          echo "APK uploaded to workflow artifacts." \
             >> "$GITHUB_STEP_SUMMARY"
