@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - "**.zip"
+      - "*.zip"
       - "app/**"
       - "gradle/**"
       - "*.gradle"
@@ -14,7 +14,7 @@ on:
       - ".github/workflows/build-apk.yml"
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: android-apk-build
@@ -26,13 +26,14 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      # 1. Checkout repository
+      # 1. Checkout repository using PAT
       - name: Checkout Repository
         uses: actions/checkout@v4
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+          token: ${{ secrets.WORKFLOW_TOKEN }}
+          persist-credentials: true
 
-      # 2. Automatically detect ZIP
+      # 2. Detect exactly one ZIP automatically
       - name: Detect ZIP Automatically
         id: zip
         shell: bash
@@ -43,13 +44,13 @@ jobs:
 
           if [ "${#ZIP_FILES[@]}" -eq 0 ]; then
             echo "exists=false" >> "$GITHUB_OUTPUT"
-            echo "No ZIP found. Using existing Android source."
+            echo "No ZIP found. Building existing source."
 
           elif [ "${#ZIP_FILES[@]}" -eq 1 ]; then
             ZIP_PATH="${ZIP_FILES[0]#./}"
             echo "exists=true" >> "$GITHUB_OUTPUT"
             echo "path=$ZIP_PATH" >> "$GITHUB_OUTPUT"
-            echo "ZIP detected: $ZIP_PATH"
+            echo "Found ZIP: $ZIP_PATH"
 
           else
             echo "ERROR: Multiple ZIP files found."
@@ -57,7 +58,7 @@ jobs:
             exit 1
           fi
 
-      # 3. Extract ZIP and copy project to repository root
+      # 3. Extract ZIP into repository root
       - name: Extract Android Project
         if: steps.zip.outputs.exists == 'true'
         shell: bash
@@ -69,7 +70,6 @@ jobs:
 
           archive = Path("${{ steps.zip.outputs.path }}")
           temp = Path("_temporary_extraction")
-
           temp.mkdir(exist_ok=True)
 
           with zipfile.ZipFile(archive) as z:
@@ -78,7 +78,7 @@ jobs:
 
                   if not target.is_relative_to(temp.resolve()):
                       raise SystemExit(
-                          f"Unsafe ZIP entry detected: {item.filename}"
+                          f"Unsafe ZIP entry: {item.filename}"
                       )
 
               z.extractall(temp)
@@ -89,17 +89,13 @@ jobs:
           )
 
           if not settings:
-              raise SystemExit(
-                  "No settings.gradle or settings.gradle.kts found."
-              )
+              raise SystemExit("Gradle settings file not found in ZIP.")
 
           project_root = settings[0].parent
 
           print(f"Project root: {project_root}")
 
           for item in project_root.iterdir():
-
-              # Do not overwrite GitHub's repository metadata
               if item.name == ".git":
                   continue
 
@@ -116,18 +112,15 @@ jobs:
               else:
                   shutil.copy2(item, destination)
 
-          # Delete original ZIP
           archive.unlink()
-
-          # Remove temporary extraction folder
           shutil.rmtree(temp, ignore_errors=True)
 
-          print("Project extracted successfully.")
-          print("Original ZIP deleted.")
+          print("Extraction completed.")
+          print("ZIP deleted.")
           PY
 
-      # 4. Commit extracted project and ZIP deletion
-      - name: Commit Extracted Project
+      # 4. Commit extracted source and deleted ZIP
+      - name: Commit and Push Changes
         if: steps.zip.outputs.exists == 'true'
         shell: bash
         run: |
@@ -139,31 +132,18 @@ jobs:
 
           if ! git diff --cached --quiet; then
             git commit -m "Extract Android project and remove ZIP"
-            git push
+            git push origin HEAD:${GITHUB_REF_NAME}
           else
-            echo "No repository changes to commit."
+            echo "No changes to commit."
           fi
 
-      # 5. Validate Android project
+      # 5. Validate project
       - name: Validate Android Project
         shell: bash
         run: |
-          if [ ! -f settings.gradle.kts ] && \
-             [ ! -f settings.gradle ]; then
-            echo "Gradle settings file not found."
-            exit 1
-          fi
-
-          if [ ! -f app/build.gradle.kts ] && \
-             [ ! -f app/build.gradle ]; then
-            echo "App Gradle file not found."
-            exit 1
-          fi
-
-          if [ ! -f app/src/main/AndroidManifest.xml ]; then
-            echo "AndroidManifest.xml not found."
-            exit 1
-          fi
+          test -f settings.gradle.kts -o -f settings.gradle
+          test -f app/build.gradle.kts -o -f app/build.gradle
+          test -f app/src/main/AndroidManifest.xml
 
           echo "Android project validation successful."
 
@@ -174,7 +154,7 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      # 7. Configure Gradle and caching
+      # 7. Configure Gradle
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
@@ -197,7 +177,7 @@ jobs:
             exit 1
           fi
 
-          echo "APK successfully generated."
+          echo "APK generated successfully."
           ls -lh "$APK"
 
       # 10. Upload APK
@@ -213,10 +193,10 @@ jobs:
       - name: Build Summary
         if: success()
         run: |
-          echo "## Android APK Build Successful" >> "$GITHUB_STEP_SUMMARY"
+          echo "## Akshay Book Reader - Build Successful" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
           echo "- ZIP extraction: Completed if ZIP was present" >> "$GITHUB_STEP_SUMMARY"
-          echo "- ZIP cleanup: Completed if ZIP was present" >> "$GITHUB_STEP_SUMMARY"
+          echo "- ZIP deletion: Completed if ZIP was present" >> "$GITHUB_STEP_SUMMARY"
           echo "- Source commit: Completed if ZIP was present" >> "$GITHUB_STEP_SUMMARY"
-          echo "- APK: Generated successfully" >> "$GITHUB_STEP_SUMMARY"
+          echo "- APK generation: Successful" >> "$GITHUB_STEP_SUMMARY"
           echo "- Artifact: Akshay-Book-Reader-APK" >> "$GITHUB_STEP_SUMMARY"
