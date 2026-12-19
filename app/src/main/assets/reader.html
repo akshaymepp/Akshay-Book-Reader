@@ -1,24 +1,38 @@
-<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=4,user-scalable=yes">
-<title>Akshay Book Reader</title>
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
-*{box-sizing:border-box}body{margin:0;background:#eef1f6;color:#1b2434;font-family:Arial,sans-serif}#welcome{padding:34px 22px;text-align:center;color:#5d687b}#pages{padding:10px 0 90px}.page{position:relative;margin:0 auto 14px;background:#fff;box-shadow:0 2px 12px #18243a20;overflow:hidden}.page canvas{display:block;width:100%;height:auto}.textLayer{position:absolute;inset:0;overflow:hidden;line-height:1;opacity:1;transform-origin:0 0}.textLayer span,.textLayer br{color:transparent;position:absolute;white-space:pre;transform-origin:0 0;cursor:text}.textLayer{font-family:sans-serif;line-height:1;pointer-events:auto}.textLayer span{height:100%;font-size:1px;transform-origin:0 0}.textLayer ::selection{background:#70a8ff66}.toolbar{position:sticky;top:0;background:#fff;padding:9px 12px;display:flex;gap:8px;align-items:center;z-index:2;box-shadow:0 2px 8px #0001;font-size:13px}.toolbar button{border:0;border-radius:8px;padding:8px 11px;background:#e7ecf5;color:#17233d;font-weight:600}.toolbar #pageInfo{margin-left:auto;color:#637087}.translation{display:none;position:fixed;z-index:20;max-width:min(340px,calc(100vw - 24px));min-width:230px;background:#17233d;color:white;border-radius:14px;padding:13px 14px;box-shadow:0 12px 35px #08152c55}.translation .word{font-size:13px;color:#b8c8e5;margin-bottom:7px;overflow-wrap:anywhere}.translation .meaning{font-size:19px;line-height:1.5;font-weight:700}.translation .hint{font-size:11px;color:#b8c8e5;margin-top:8px}.translation .close{float:right;background:transparent;color:white;border:0;font-size:20px;padding:0 2px}.translation .copy{margin-top:10px;background:#314768;color:#fff;border:0;border-radius:7px;padding:7px 10px}.empty{padding:30px;text-align:center;color:#788398}
-</style>
-</head>
-<body>
-<div class="toolbar"><button onclick="document.getElementById('fileInput').click()">Open PDF</button><button onclick="zoom(-0.1)">A−</button><button onclick="zoom(0.1)">A+</button><span id="pageInfo">No document</span><input id="fileInput" type="file" accept="application/pdf" hidden></div>
-<div id="welcome"> <h2>Welcome to Akshay-Book-Reader</h2><p>Open a PDF, select a word or sentence, then choose <b>Malayalam Meaning</b>.</p><p>For selectable text, use a text-based PDF. Scanned PDFs need OCR support, which is not included in this first build.</p></div>
-<div id="pages"></div>
-<div id="translation" class="translation"><button class="close" onclick="hideTranslation()">×</button><div class="word" id="selectedWord"></div><div class="meaning" id="meaning">Translating…</div><div class="hint">English → Malayalam</div><button class="copy" onclick="copyMeaning()">Copy meaning</button></div>
-<script type="module">
-import * as pdfjsLib from 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.min.mjs';
-pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.worker.min.mjs';
-const pages=document.getElementById('pages'), welcome=document.getElementById('welcome'), info=document.getElementById('pageInfo');let currentScale=1.35, currentMeaning='';
-window.loadPdfFromBase64=async function(b64){try{pages.innerHTML='';welcome.style.display='none';const raw=atob(b64),data=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)data[i]=raw.charCodeAt(i);const pdf=await pdfjsLib.getDocument({data}).promise;info.textContent=`${pdf.numPages} pages`;for(let n=1;n<=pdf.numPages;n++){const page=await pdf.getPage(n),viewport=page.getViewport({scale:currentScale}),wrap=document.createElement('div');wrap.className='page';wrap.style.width=viewport.width+'px';const canvas=document.createElement('canvas');canvas.width=viewport.width;canvas.height=viewport.height;wrap.appendChild(canvas);const ctx=canvas.getContext('2d');await page.render({canvasContext:ctx,viewport}).promise;const layer=document.createElement('div');layer.className='textLayer';layer.style.width=viewport.width+'px';layer.style.height=viewport.height+'px';wrap.appendChild(layer);const text=await page.getTextContent();const textLayer=new pdfjsLib.TextLayer({textContentSource:text,container:layer,viewport});await textLayer.render();pages.appendChild(wrap);}AndroidReader.onReaderMessage('PDF ready • '+pdf.numPages+' pages');}catch(e){AndroidReader.onReaderMessage('PDF could not be rendered: '+e.message);}};
-document.getElementById('fileInput').addEventListener('change',async e=>{const f=e.target.files[0];if(!f)return;const b=await f.arrayBuffer();let binary='';const bytes=new Uint8Array(b);for(let i=0;i<bytes.length;i+=0x8000)binary+=String.fromCharCode(...bytes.subarray(i,i+0x8000));window.loadPdfFromBase64(btoa(binary));});
-function selection(){const s=window.getSelection();if(!s||!s.toString().trim())return;const text=s.toString().trim().slice(0,450),r=s.getRangeAt(0).getBoundingClientRect();const box=document.getElementById('translation');document.getElementById('selectedWord').textContent=text;document.getElementById('meaning').textContent='Tap to translate…';box.style.display='block';let x=Math.max(12,Math.min(innerWidth-box.offsetWidth-12,r.left));let y=r.bottom+12;if(y+box.offsetHeight>innerHeight-12)y=Math.max(12,r.top-box.offsetHeight-12);box.style.left=x+'px';box.style.top=y+'px';AndroidReader.onTextSelected(text);}
-document.addEventListener('mouseup',()=>setTimeout(selection,80));document.addEventListener('touchend',()=>setTimeout(selection,250));window.showTranslationLoading=()=>document.getElementById('meaning').textContent='Translating…';window.showTranslation=(word,meaning)=>{document.getElementById('selectedWord').textContent=word;document.getElementById('meaning').textContent=meaning;currentMeaning=meaning;};window.hideTranslation=()=>document.getElementById('translation').style.display='none';window.copyMeaning=()=>{if(navigator.clipboard)navigator.clipboard.writeText(currentMeaning)};window.zoom=(d)=>{currentScale=Math.max(.8,Math.min(2.2,currentScale+d));AndroidReader.onReaderMessage('Zoom setting changed. Reopen the PDF to apply the new zoom.');};
-</script>
-</body></html>
+body{margin:0;background:#eef1f5;font:14px Arial;color:#172033}#hint{padding:18px;text-align:center}
+#pages{padding:10px;display:flex;flex-direction:column;align-items:center;gap:12px}
+.page{position:relative;background:white;box-shadow:0 2px 12px #0002}
+canvas{display:block}.textLayer{position:absolute;inset:0;overflow:hidden;user-select:text}
+.textLayer span{position:absolute;color:transparent;white-space:pre;cursor:text}
+</style></head><body>
+<div id="hint">Tap Open PDF above. Select a word or phrase to translate it into Malayalam.</div><div id="pages"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script>
+const pdfjsLib=window['pdfjs-dist/build/pdf'];
+if(pdfjsLib) pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+window.loadPdfUri=async function(uri){
+ const hint=document.getElementById('hint'), root=document.getElementById('pages');
+ hint.textContent='Loading PDF…';root.innerHTML='';
+ try{
+  const response=await fetch(uri);const bytes=await response.arrayBuffer();
+  const doc=await pdfjsLib.getDocument({data:bytes}).promise;hint.style.display='none';
+  for(let i=1;i<=doc.numPages;i++){
+   const page=await doc.getPage(i),scale=1.35,view=page.getViewport({scale});
+   const wrap=document.createElement('div');wrap.className='page';wrap.style.width=view.width+'px';wrap.style.height=view.height+'px';
+   const canvas=document.createElement('canvas');canvas.width=view.width;canvas.height=view.height;wrap.appendChild(canvas);root.appendChild(wrap);
+   await page.render({canvasContext:canvas.getContext('2d'),viewport:view}).promise;
+   const content=await page.getTextContent(),layer=document.createElement('div');layer.className='textLayer';
+   content.items.forEach(item=>{
+    const s=document.createElement('span');s.textContent=item.str;
+    s.style.left=(item.transform[4]*scale)+'px';s.style.top=(view.height-item.transform[5]*scale-item.height*scale)+'px';
+    s.style.fontSize=(item.height*scale)+'px';layer.appendChild(s);
+   });wrap.appendChild(layer);
+  }
+ }catch(e){hint.style.display='block';hint.textContent='Unable to load this PDF. Try another PDF.';}
+};
+document.addEventListener('mouseup',()=>{
+ const value=(window.getSelection()?.toString()||'').trim();
+ if(value && value.length<=80 && window.ReaderBridge) ReaderBridge.selected(value);
+});
+</script></body></html>
