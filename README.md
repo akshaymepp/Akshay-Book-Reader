@@ -1,14 +1,25 @@
 # Akshay Book Reader
 
-Starter Android app for reading PDFs and translating selected English text into Malayalam.
+Android PDF reader starter project with selectable PDF text and English-to-Malayalam translation popup.
 
-## GitHub Actions workflow
-Upload this ZIP to the root of your GitHub repository as `project.zip`, then open Actions and run **Extract source and build APK**. The workflow extracts the project, copies its contents to the repository root, deletes `project.zip`, commits the changes, and builds a debug APK. If the ZIP is absent, it builds the source already in the repository.
+## Build locally
 
-Download the APK from the workflow run's Artifacts section.
+- Android Studio with JDK 17
+- Open this folder as an existing Gradle project.
+- Allow Gradle sync, then run the `app` configuration on an Android device/emulator.
+
+## GitHub Actions APK build
+
+1. Push the project files to your GitHub repository.
+2. If you want the workflow to extract a ZIP and push the extracted source (including workflow changes), create a fine-grained personal access token for this repository with **Contents: Read and write** and **Workflows: Read and write**.
+3. Add it under repository Settings → Secrets and variables → Actions as `WORKFLOW_TOKEN`.
+4. Upload exactly one project ZIP to the repository root and push it, or run **Extract source and build APK** manually. The workflow extracts the project, copies its contents to the repository root, deletes the ZIP, commits the changes, and builds the debug APK. If no ZIP exists, it builds the source already in the repository. More than one root ZIP causes a clear failure.
+5. Download `Akshay-Book-Reader-APK` from the workflow run's Artifacts section.
 
 ## Notes
+
 - Requires internet for PDF.js CDN and MyMemory translation.
 - Scanned PDFs (image-only pages) do not have selectable text; OCR is not included.
 - MyMemory is a public translation service and can have rate limits or translation inaccuracies.
-- The project targets Java 17 and Kotlin JVM target 17 to avoid JVM target mismatch.
+- Kotlin and Compose Compiler Gradle plugin versions are both `2.0.21`.
+- Java and Kotlin JVM targets are both 17.

@@ -1,340 +1,151 @@
-
-name: Android Project - Build APK
-
-run-name: Build APK | ${{ inputs.zip_path || 'Auto Detect ZIP' }} | Java ${{ inputs.java_version || '17' }}
+name: Extract source and build APK
 
 on:
   workflow_dispatch:
-    inputs:
-      zip_path:
-        description: "ZIP filename in repository root (leave empty for automatic detection)"
-        required: false
-        type: string
-        default: ""
-
-      java_version:
-        description: "Java JDK version"
-        required: true
-        type: choice
-        options:
-          - "17"
-          - "21"
-        default: "17"
-
-      gradle_version:
-        description: "Gradle version"
-        required: true
-        type: string
-        default: "8.9"
-
-      build_task:
-        description: "Gradle build task"
-        required: true
-        type: string
-        default: ":app:assembleDebug"
-
-      artifact_name:
-        description: "APK artifact name"
-        required: true
-        type: string
-        default: "Akshay-Book-Reader-APK"
-
-      retention_days:
-        description: "Number of days to retain APK artifact"
-        required: true
-        type: number
-        default: 14
-
   push:
     paths:
-      - "*.zip"
-      - "app/**"
-      - ".github/workflows/**"
-      - "*.gradle"
-      - "*.gradle.kts"
-      - "gradle.properties"
+      - '*.zip'
+      - '.github/workflows/build-apk.yml'
+      - 'app/**'
+      - '*.gradle.kts'
+      - 'gradle.properties'
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: android-apk-build-${{ github.ref }}
+  group: android-build
   cancel-in-progress: false
-
-env:
-  JAVA_VERSION: ${{ inputs.java_version || '17' }}
-  GRADLE_VERSION: ${{ inputs.gradle_version || '8.9' }}
-  BUILD_TASK: ${{ inputs.build_task || ':app:assembleDebug' }}
-  ARTIFACT_NAME: ${{ inputs.artifact_name || 'Akshay-Book-Reader-APK' }}
-  RETENTION_DAYS: ${{ inputs.retention_days || 14 }}
 
 jobs:
   build:
-    name: Extract Source and Build APK
     runs-on: ubuntu-latest
-
     steps:
-      # -----------------------------------------
-      # 1. CHECKOUT REPOSITORY
-      # -----------------------------------------
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          token: ${{ secrets.WORKFLOW_TOKEN || secrets.GITHUB_TOKEN }}
-          fetch-depth: 0
+          # WORKFLOW_TOKEN must have Contents and Workflows: Read and write.
+          token: ${{ secrets.WORKFLOW_TOKEN }}
+          persist-credentials: true
 
-      # -----------------------------------------
-      # 2. VALIDATE INPUT PARAMETERS
-      # -----------------------------------------
-      - name: Validate build parameters
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          if ! [[ "$GRADLE_VERSION" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]]; then
-            echo "::error::Invalid Gradle version."
-            exit 1
-          fi
-
-          if ! [[ "$BUILD_TASK" =~ ^[A-Za-z0-9:_-]+$ ]]; then
-            echo "::error::Invalid Gradle build task."
-            exit 1
-          fi
-
-          if ! [[ "$RETENTION_DAYS" =~ ^[0-9]+$ ]] || \
-             (( RETENTION_DAYS < 1 || RETENTION_DAYS > 90 )); then
-            echo "::error::Retention must be between 1 and 90 days."
-            exit 1
-          fi
-
-          if [ -z "$ARTIFACT_NAME" ]; then
-            echo "::error::Artifact name cannot be empty."
-            exit 1
-          fi
-
-          echo "Java version: $JAVA_VERSION"
-          echo "Gradle version: $GRADLE_VERSION"
-          echo "Build task: $BUILD_TASK"
-          echo "Artifact: $ARTIFACT_NAME"
-          echo "Retention: $RETENTION_DAYS days"
-
-      # -----------------------------------------
-      # 3. DETECT ZIP FILE
-      # -----------------------------------------
-      - name: Detect project ZIP
+      - name: Detect ZIP in repository root
         id: zip
         shell: bash
-        env:
-          REQUESTED_ZIP: ${{ inputs.zip_path || '' }}
         run: |
-          set -euo pipefail
-
-          if [ -n "$REQUESTED_ZIP" ]; then
-            if [[ "$REQUESTED_ZIP" == */* ]] || \
-               [[ "$REQUESTED_ZIP" != *.zip ]]; then
-              echo "::error::Enter a ZIP filename in the repository root."
-              exit 1
-            fi
-
-            if [ ! -f "$REQUESTED_ZIP" ]; then
-              echo "::error::ZIP not found: $REQUESTED_ZIP"
-              exit 1
-            fi
-
-            ZIP_PATH="$REQUESTED_ZIP"
+          mapfile -t ZIP_FILES < <(find . -maxdepth 1 -type f -iname '*.zip' -printf '%f\\n' | sort)
+          if [ "${#ZIP_FILES[@]}" -gt 1 ]; then
+            echo "ERROR: More than one ZIP found in repository root. Keep exactly one ZIP and run again: ${ZIP_FILES[*]}"
+            exit 1
+          elif [ "${#ZIP_FILES[@]}" -eq 1 ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "path=${ZIP_FILES[0]}" >> "$GITHUB_OUTPUT"
+            echo "Found ZIP: ${ZIP_FILES[0]}"
           else
-            mapfile -t ZIP_FILES < <(
-              find . -maxdepth 1 -type f -iname '*.zip' \
-                -printf '%f\n' | sort
-            )
-
-            COUNT="${#ZIP_FILES[@]}"
-
-            if [ "$COUNT" -gt 1 ]; then
-              echo "::error::Multiple ZIP files found in repository root."
-              printf '%s\n' "${ZIP_FILES[@]}"
-              exit 1
-            fi
-
-            if [ "$COUNT" -eq 0 ]; then
-              echo "No ZIP found. Existing source will be built."
-              echo "found=false" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-
-            ZIP_PATH="${ZIP_FILES[0]}"
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "No ZIP found; building the existing source code."
           fi
 
-          echo "ZIP detected: $ZIP_PATH"
-          echo "found=true" >> "$GITHUB_OUTPUT"
-          echo "path=$ZIP_PATH" >> "$GITHUB_OUTPUT"
-
-      # -----------------------------------------
-      # 4. EXTRACT PROJECT AND DELETE ZIP
-      # -----------------------------------------
-      - name: Extract project and delete ZIP
-        if: steps.zip.outputs.found == 'true'
+      - name: Extract ZIP safely into repository root
+        if: steps.zip.outputs.exists == 'true'
         shell: bash
         env:
           ZIP_PATH: ${{ steps.zip.outputs.path }}
         run: |
-          set -euo pipefail
-
-          python3 - "$ZIP_PATH" <<'PY'
+          python3 - <<'PY'
           from pathlib import Path
-          import shutil
-          import sys
-          import zipfile
+          import os, shutil, zipfile
 
-          archive = Path(sys.argv[1])
-          temp = Path("_project_extract")
-
+          archive = Path(os.environ['ZIP_PATH'])
+          temp = Path('_project_extract').resolve()
           if temp.exists():
               shutil.rmtree(temp)
-
-          temp.mkdir()
-
-          print(f"Extracting: {archive}")
+          temp.mkdir(parents=True)
 
           with zipfile.ZipFile(archive) as z:
-              for item in z.infolist():
-                  target = (temp / item.filename).resolve()
-                  if not target.is_relative_to(temp.resolve()):
-                      raise SystemExit(f"Unsafe ZIP path: {item.filename}")
-
+              for entry in z.infolist():
+                  target = (temp / entry.filename).resolve()
+                  if not target.is_relative_to(temp):
+                      raise SystemExit(f'Unsafe path in ZIP: {entry.filename}')
               z.extractall(temp)
 
-          settings_files = (
-              list(temp.rglob("settings.gradle.kts")) +
-              list(temp.rglob("settings.gradle"))
-          )
-
+          settings_files = list(temp.rglob('settings.gradle.kts')) + list(temp.rglob('settings.gradle'))
           if not settings_files:
-              raise SystemExit(
-                  "ZIP does not contain settings.gradle or settings.gradle.kts"
-              )
+              raise SystemExit('No settings.gradle(.kts) found inside the ZIP.')
+          source_root = settings_files[0].parent
 
-          source = settings_files[0].parent
-
-          print(f"Gradle project root: {source}")
-
-          for item in source.iterdir():
-              if item.name == ".git":
-                  continue
-
+          for item in source_root.iterdir():
               destination = Path(item.name)
-
               if destination.exists():
                   if destination.is_dir():
                       shutil.rmtree(destination)
                   else:
                       destination.unlink()
-
               if item.is_dir():
                   shutil.copytree(item, destination)
               else:
                   shutil.copy2(item, destination)
 
-          # Delete uploaded ZIP only after successful extraction and copy.
           archive.unlink()
-
           shutil.rmtree(temp, ignore_errors=True)
-
-          print("Project extracted successfully.")
-          print("Uploaded ZIP deleted successfully.")
+          print('Project extracted. ZIP removed.')
           PY
 
-      # -----------------------------------------
-      # 5. COMMIT EXTRACTED FILES
-      # -----------------------------------------
-      - name: Commit extracted project and ZIP deletion
-        if: steps.zip.outputs.found == 'true'
+      - name: Commit extracted source and ZIP deletion
+        if: steps.zip.outputs.exists == 'true'
         shell: bash
         run: |
-          set -euo pipefail
-
-          git config user.name "github-actions[bot]"
-          git config user.email \
-            "41898282+github-actions[bot]@users.noreply.github.com"
-
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -A
-
           if ! git diff --cached --quiet; then
-            git commit -m "Update Android project and remove uploaded ZIP [skip ci]"
+            git commit -m 'Extract Android project and remove source ZIP'
             git push origin "HEAD:${GITHUB_REF_NAME}"
           else
-            echo "No repository changes to commit."
+            echo 'No repository changes to commit.'
           fi
 
-      # -----------------------------------------
-      # 6. SET UP JAVA
-      # -----------------------------------------
-      - name: Set up Java
+      - name: Validate Android project
+        shell: bash
+        run: |
+          test -f settings.gradle.kts -o -f settings.gradle
+          test -f build.gradle.kts -o -f build.gradle
+          test -f app/build.gradle.kts -o -f app/build.gradle
+          test -f app/src/main/AndroidManifest.xml
+          echo 'Android project structure is valid.'
+
+      - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: ${{ env.JAVA_VERSION }}
+          java-version: '17'
 
-      # -----------------------------------------
-      # 7. SET UP GRADLE
-      # -----------------------------------------
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: ${{ env.GRADLE_VERSION }}
+          gradle-version: '8.9'
 
-      # -----------------------------------------
-      # 8. VERIFY PROJECT
-      # -----------------------------------------
-      - name: Verify Android project
+      - name: Build Debug APK with retry
         shell: bash
         run: |
-          set -euo pipefail
+          for attempt in 1 2 3 4 5; do
+            echo "Build attempt ${attempt} of 5"
+            if gradle --no-daemon --stacktrace assembleDebug; then
+              echo 'APK build successful.'
+              exit 0
+            fi
+            if [ "$attempt" -eq 5 ]; then
+              echo 'Build failed after 5 attempts.'
+              exit 1
+            fi
+            wait_seconds=$((attempt * 30))
+            echo "Waiting ${wait_seconds} seconds before retry..."
+            sleep "$wait_seconds"
+          done
 
-          test -f settings.gradle.kts || test -f settings.gradle
-          test -f app/build.gradle.kts || test -f app/build.gradle
-          test -f app/src/main/AndroidManifest.xml
-
-          echo "Android project structure verified."
-
-      # -----------------------------------------
-      # 9. BUILD APK
-      # -----------------------------------------
-      - name: Build Android APK
-        shell: bash
-        run: |
-          set -euo pipefail
-          gradle --no-daemon --stacktrace "$BUILD_TASK"
-
-      # -----------------------------------------
-      # 10. VERIFY APK OUTPUT
-      # -----------------------------------------
-      - name: Verify APK output
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          APK_DIR="app/build/outputs/apk"
-
-          if [ ! -d "$APK_DIR" ]; then
-            echo "::error::APK output directory not found."
-            exit 1
-          fi
-
-          find "$APK_DIR" -type f -name '*.apk' -print
-
-          if ! find "$APK_DIR" -type f -name '*.apk' | grep -q .; then
-            echo "::error::No APK generated."
-            exit 1
-          fi
-
-      # -----------------------------------------
-      # 11. UPLOAD APK ARTIFACT
-      # -----------------------------------------
-      - name: Upload APK artifact
+      - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.ARTIFACT_NAME }}
-          path: app/build/outputs/apk/**/*.apk
+          name: Akshay-Book-Reader-APK
+          path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
-          retention-days: ${{ fromJSON(env.RETENTION_DAYS) }}
+          retention-days: 14
